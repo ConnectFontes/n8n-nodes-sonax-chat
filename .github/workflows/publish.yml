@@ -1,0 +1,55 @@
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'npm'
+      - name: Update npm (needed for OIDC trusted publishing)
+        run: 'npm install -g npm@latest'
+      - name: Check publication metadata
+        run: |
+          node -e "if (!require('./package.json').repository?.url) throw new Error('Set the real repository URL before publishing')"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: Check published version
+        id: version
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      # @n8n/node-cli's own prepublishOnly hook refuses a bare `npm publish` (it requires
+      # RELEASE_MODE, only set by `n8n-node release`). `n8n-node release` detects CI via the
+      # GITHUB_ACTIONS env var (set automatically here) and then lints, builds and runs
+      # `npm publish` itself with provenance enabled. If NPM_TOKEN is set, this authenticates
+      # with it (works for a package's very first publish, before Trusted Publishing can be
+      # configured for it on npmjs.com); otherwise npm uses the OIDC credential from
+      # id-token: write above.
+      - name: Publish
+        if: steps.version.outputs.new == 'true'
+        run: |
+          [ -n "$NPM_TOKEN" ] && npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+          npm run release
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
